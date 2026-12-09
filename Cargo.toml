@@ -1,0 +1,16 @@
+[package]
+name = "person_tracker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+opencv = { version = "0.101", default-features = false, features = [
+    "clang-runtime",
+    "highgui",
+    "imgproc",
+    "videoio",
+] }
+rsinference = { git = "https://github.com/Subalzero/rsinference", tag = "v0.6.0" }
+nalgebra = "0.32"
+num-traits = "0.2"
+lapjv = "0.3.0"
