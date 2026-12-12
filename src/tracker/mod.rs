@@ -7,3 +7,4 @@ pub mod bytetracker;
 pub use rect::*;
 pub use object::Object;
 pub use kalmanfilter::*;
+pub use bytetracker::*;

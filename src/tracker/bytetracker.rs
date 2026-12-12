@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::rc::Rc;
 
+use crate::LRUCache;
 use crate::tracker::{Object, Rect, iou};
 use crate::tracker::strack::{STrackState, Strack};
 
@@ -20,7 +21,7 @@ pub struct ByteTracker {
 
     tracked_stracks: Vec<StrackPtr>,
     lost_stracks: Vec<StrackPtr>,
-    removed_stracks: Vec<StrackPtr>
+    removed_stracks: LRUCache<u64, StrackPtr>
 }
 
 impl ByteTracker {
@@ -37,7 +38,7 @@ impl ByteTracker {
 
         let tracked_stracks: Vec<StrackPtr> = Vec::new();
         let lost_stracks: Vec<StrackPtr> = Vec::new();
-        let removed_stracks: Vec<StrackPtr> = Vec::new();
+        let removed_stracks: LRUCache<u64, Rc<RefCell<Strack>>> = LRUCache::new(60usize);
 
         Self {
             track_thresh,
@@ -194,13 +195,20 @@ impl ByteTracker {
             }
         }
 
+        let mut cached_removed_stracks: Vec<StrackPtr> = self.removed_stracks.iter()
+                                            .map(|(_, v)| Rc::clone(v)).collect();
+
         self.tracked_stracks = self.joint_stracks(&current_tracked_stracks, &refind_stracks);
-        self.removed_stracks = self.joint_stracks(&self.removed_stracks, &current_removed_stracks);
+        cached_removed_stracks = self.joint_stracks(&cached_removed_stracks, &current_removed_stracks);
         self.lost_stracks = self.sub_stracks(
                                 &self.joint_stracks(
                                                 &self.sub_stracks(
                                                     &self.lost_stracks, 
-                                                    &self.tracked_stracks), &current_lost_stracks), &self.removed_stracks);
+                                                    &self.tracked_stracks), &current_lost_stracks), &cached_removed_stracks);
+
+        for strack in cached_removed_stracks {
+            self.removed_stracks.put(strack.borrow().track_id, Rc::clone(&strack));
+        }
 
         let (tracked_stracks_out, lost_stracks_out) = self.remove_duplicate_stracks(&self.tracked_stracks, &self.lost_stracks);
         self.tracked_stracks = tracked_stracks_out;
