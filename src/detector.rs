@@ -3,30 +3,13 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use opencv::core::{self, CV_8UC3, CV_32F, Mat, Rect, Scalar, Size, Vector};
-use opencv::imgproc::{self, INTER_LINEAR};
 use opencv::prelude::*;
+use opencv::imgproc;
 
-use rsinference::RequestId;
 use rsinference::engine::{Engine, InferInstance};
 use rsinference::types::{Dtype, Shape, Tensor};
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-#[derive(Debug, Clone, Copy)]
-pub struct Detection {
-    pub x1: f32,
-    pub y1: f32,
-    pub x2: f32,
-    pub y2: f32,
-    pub score: f32
-}
-
-struct Pending {
-    r: f32,
-    request_id: RequestId,
-    frame_w: i32,
-    frame_h: i32
-}
+use crate::{Pending, Result, Detection};
 
 pub struct PersonDetector<'e> {
     instance: InferInstance<'e>,
@@ -315,11 +298,15 @@ impl<'e> FaceDetector<'e> {
                 continue;
             }
 
+            // Boxes are normalized to the letterboxed model input; scale to input
+            // pixels, then undo the resize by dividing by r.
             let offset = anchor * box_stride;
-            let x1 = (box_data[offset] * frame_width as f32 / r).clamp(0.0, max_x);
-            let y1 = (box_data[offset + 1] * frame_height as f32 / r).clamp(0.0, max_y);
-            let x2 = (box_data[offset + 2] * frame_width as f32 / r).clamp(0.0, max_x);
-            let y2 = (box_data[offset + 3] * frame_height as f32 / r).clamp(0.0, max_y);
+            let sx = self.width as f32 / r;
+            let sy = self.height as f32 / r;
+            let x1 = (box_data[offset] * sx).clamp(0.0, max_x);
+            let y1 = (box_data[offset + 1] * sy).clamp(0.0, max_y);
+            let x2 = (box_data[offset + 2] * sx).clamp(0.0, max_x);
+            let y2 = (box_data[offset + 3] * sy).clamp(0.0, max_y);
             if x2 <= x1 || y2 <= y1 {
                 continue;
             }

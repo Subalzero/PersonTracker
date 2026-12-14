@@ -5,6 +5,6 @@ pub mod strack;
 pub mod bytetracker;
 
 pub use rect::*;
-pub use object::Object;
+pub use object::*;
 pub use kalmanfilter::*;
 pub use bytetracker::*;
