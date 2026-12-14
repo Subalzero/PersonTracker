@@ -1,3 +1,4 @@
+use crate::object::Data;
 use crate::tracker::{KalmanFilter, StateCov, StateMean};
 use crate::tracker::rect::Rect;
 
@@ -17,6 +18,7 @@ pub struct Strack {
 
     pub rect: Rect<f32>,
     pub state: STrackState,
+    pub data: Data,
 
     pub is_activated: bool,
     pub score: f32,
@@ -27,7 +29,7 @@ pub struct Strack {
 }
 
 impl Strack {
-    pub fn new(rect: Rect<f32>, score: f32) -> Self {
+    pub fn new(rect: Rect<f32>, score: f32, data: Data) -> Self {
         let kalman_filter = KalmanFilter::new(1.0f32 / 20.0f32, 1.0 / 160.0f32);
         let mean = StateMean::zeros();
         let cov = StateCov::zeros();
@@ -44,6 +46,7 @@ impl Strack {
             cov,
             rect,
             state,
+            data,
             is_activated,
             score,
             track_id,
@@ -84,6 +87,7 @@ impl Strack {
         }
         self.frame_id = frame_id;
         self.tracklet_length = 0;
+        self.data = new_track.data.clone();
     }
 
     pub fn predict(&mut self) {
@@ -107,11 +111,23 @@ impl Strack {
         self.state = STrackState::Tracked;
         self.is_activated = true;
         self.frame_id = frame_id;
+        self.data = new_track.data.clone();
         self.tracklet_length += 1;
     }
 
     pub fn mark_lost(&mut self) {
         self.state = STrackState::Lost;
+    }
+
+    /// Frames the track has been alive (activation frame -> current frame).
+    /// Note: `reactivate` keeps `start_frame_id`, so dwell accumulates even
+    /// across lost/re-activated gaps.
+    pub fn dwell_frames(&self) -> u64 {
+        self.frame_id.saturating_sub(self.start_frame_id)
+    }
+
+    pub fn dwell_secs(&self, frame_rate: f32) -> f32 {
+        self.dwell_frames() as f32 / frame_rate
     }
 
     pub fn mark_removed(&mut self) {

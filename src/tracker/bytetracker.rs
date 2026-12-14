@@ -62,7 +62,7 @@ impl ByteTracker {
         let mut det_low_stracks: Vec<StrackPtr> = Vec::new();
 
         for object in objects {
-            let strack = Rc::new(RefCell::new(Strack::new(object.rect, object.prob)));
+            let strack = Rc::new(RefCell::new(Strack::new(object.rect, object.prob, object.data)));
             if object.prob >= self.track_thresh {
                 det_stracks.push(strack);
             }
