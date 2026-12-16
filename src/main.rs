@@ -325,11 +325,11 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
                 imgproc::FONT_HERSHEY_COMPLEX_SMALL, 0.5, Scalar::new(0.0, 255.0, 0.0, 0.0), 1, imgproc::LINE_AA, false)?;
         }
 
+        let mut json_vec = Vec::<Value>::new();
         for strack in removed {
             let track = strack.borrow();
             let rect = track.rect;
 
-            let mut json_vec = Vec::<Value>::new();
             {
                 #[derive(serde::Serialize)]
                 struct BBox { x: f64, y: f64, w: f64, h: f64 }
@@ -359,7 +359,10 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
 
                 json_vec.push(json_obj);
             }
+        }
 
+        // Push `removed` data to message loop
+        if !json_vec.is_empty() {
             let json = json!({
                 "stracks": json_vec
             });
