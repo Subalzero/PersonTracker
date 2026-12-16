@@ -9,9 +9,12 @@ opencv = { version = "0.101", default-features = false, features = [
     "highgui",
     "imgproc",
     "videoio",
+    "imgcodecs"
 ] }
 rsinference = { git = "https://github.com/Subalzero/rsinference", tag = "v0.6.0" }
 nalgebra = "0.32"
 num-traits = "0.2"
 lapjv = "0.3.0"
 serde_json = "1.0.157"
+spdlog-rs = "0.6.0"
+serde = { version = "1.0.230", features = ["derive"] }

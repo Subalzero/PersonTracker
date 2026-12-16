@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use crate::LRUCache;
 use crate::tracker::{Object, Rect, iou};
@@ -14,7 +15,7 @@ pub struct ByteTracker {
     track_thresh: f32,
     high_thresh: f32,
     match_thresh: f32,
-    max_time_lost: u64,
+    max_duration_removed: Duration,
 
     frame_id: u64,
     track_id_count: u64,
@@ -26,15 +27,13 @@ pub struct ByteTracker {
 
 impl ByteTracker {
     pub fn new(
-        frame_rate: i32,
-        track_buffer: i32,
         track_thresh: f32,
         high_thresh: f32,
-        match_thresh: f32) -> Self {
+        match_thresh: f32,
+        max_duration_removed: Duration) -> Self {
     
         let frame_id = 0u64;
         let track_id_count = 0u64;
-        let max_time_lost = (frame_rate as f32 / 30.0 * track_buffer as f32) as u64;
 
         let tracked_stracks: Vec<StrackPtr> = Vec::new();
         let lost_stracks: Vec<StrackPtr> = Vec::new();
@@ -44,7 +43,7 @@ impl ByteTracker {
             track_thresh,
             high_thresh,
             match_thresh,
-            max_time_lost,
+            max_duration_removed,
             frame_id,
             track_id_count,
             tracked_stracks,
@@ -53,7 +52,7 @@ impl ByteTracker {
         }
     }
 
-    pub fn update(&mut self, objects: Vec<Object>) -> Result<(Vec<StrackPtr>, Vec<StrackPtr>), Box<dyn Error>> {
+    pub fn update(&mut self, objects: Vec<Object>) -> Result<(&Vec<StrackPtr>, Vec<StrackPtr>), Box<dyn Error>> {
         ///////////////// Step 1: Get Detections ///////////////////////////////
         
         self.frame_id += 1;
@@ -189,7 +188,7 @@ impl ByteTracker {
 
         ////////////////////////// Step 5: Update state ///////////////////////////
         for lost_strack in &self.lost_stracks {
-            if self.frame_id - lost_strack.borrow().frame_id > self.max_time_lost {
+            if Instant::now().duration_since(lost_strack.borrow().last_instant()) > self.max_duration_removed {
                 lost_strack.borrow_mut().mark_removed();
                 current_removed_stracks.push(Rc::clone(lost_strack));
             }
@@ -214,7 +213,7 @@ impl ByteTracker {
         self.tracked_stracks = tracked_stracks_out;
         self.lost_stracks = lost_stracks_out;
 
-        Ok((self.tracked_stracks.clone(), self.lost_stracks.clone()))
+        Ok((&self.tracked_stracks, current_removed_stracks))
     }
 
     fn calc_ious(&self, a_rect: Vec<Rect<f32>>, b_rect: Vec<Rect<f32>>) -> Vec<Vec<f32>> {
@@ -477,12 +476,12 @@ impl ByteTracker {
 
 impl Default for ByteTracker {
     fn default() -> Self {
-        const FRAME_RATE: i32 = 30;
-        const TRACK_BUFFER: i32 = 30;
         let track_thresh = 0.5f32;
         let high_thresh = 0.6f32;
         let match_thresh = 0.8f32;
+        let max_duration_removed = Duration::from_secs(5);
 
-        Self::new(FRAME_RATE, TRACK_BUFFER, track_thresh, high_thresh, match_thresh)
+
+        Self::new(track_thresh, high_thresh, match_thresh, max_duration_removed)
     }
 }

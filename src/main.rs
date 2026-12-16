@@ -1,12 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::str::FromStr;
+use std::sync::{Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::path::{PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use opencv::core::{Mat, Point, Rect, Rect_, Scalar};
+use nalgebra::OPoint;
+use opencv::core::{Mat, Point, Rect, Rect_, Scalar, Size};
 use opencv::highgui::{WINDOW_AUTOSIZE, wait_key};
+use opencv::imgproc::INTER_LINEAR;
 use opencv::prelude::*;
 use opencv::videoio::CAP_MSMF;
 use opencv::videoio::VideoCaptureProperties::{CAP_PROP_FRAME_HEIGHT, CAP_PROP_FRAME_WIDTH};
@@ -15,10 +18,118 @@ use opencv::{highgui, imgproc, videoio};
 use person_tracker::googlenet::GoogleNet;
 use person_tracker::object::Data;
 use rsinference::Engine;
-use person_tracker::{AgeCategory, BoundedVec, ByteTracker, FaceDetector, Gender, Object, Pending, PersonDetector, hungarian_match};
+use person_tracker::{AgeCategory, BoundedVec, ByteTracker, FaceDetector, Gender, MjpegServer, Object, Pending, PersonDetector, WsClient, WsServer, hungarian_match};
 use rsinference::EngineType::TensorRT;
+use serde_json::{Map, Value, json};
+use spdlog::{StringBuf, error, info};
+
+const WS_SERVER_ADDR: &str = "127.0.0.1:9001";
 
 static EXIT_FLAG: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_sigint(_: i32) {
+    EXIT_FLAG.store(true, Ordering::SeqCst); // atomic store is signal-safe
+}
+
+unsafe extern "C" {
+    fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
+}
+
+const SIGINT: i32 = 2;
+
+struct SafeMat {
+    mat: Mutex<Mat>,
+    cond: Condvar
+}
+
+struct MatGuard {
+    data: Arc<SafeMat>,
+    handle: Option<JoinHandle<()>>
+}
+
+struct SafeMessageQueue {
+    message_queue: Mutex<VecDeque<String>>,
+    cond: Condvar
+}
+
+struct MessageThreadGuard {
+    queue: Arc<SafeMessageQueue>,
+    handle: Option<JoinHandle<()>>
+}
+
+impl Drop for MatGuard {
+    fn drop(&mut self) {
+        {
+            let _g = self.data.mat.lock().unwrap_or_else(|e| e.into_inner());
+            EXIT_FLAG.store(true, Ordering::SeqCst);
+        }
+        self.data.cond.notify_all();
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for MessageThreadGuard {
+    fn drop(&mut self) {
+        {
+            let _g = self.queue.message_queue.lock().unwrap_or_else(|e| e.into_inner());
+            EXIT_FLAG.store(true, Ordering::SeqCst);
+        }
+        self.queue.cond.notify_all();
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn preview_loop(frame: Arc<SafeMat>, server: MjpegServer) {
+    loop {
+        let guard = frame.mat.lock().unwrap();
+        let (mut guard, _) = frame.cond.wait_timeout_while(
+            guard,
+            Duration::from_millis(10),
+            |l| l.empty() && !EXIT_FLAG.load(Ordering::SeqCst),
+        ).unwrap();
+
+        if EXIT_FLAG.load(Ordering::SeqCst) {
+            break;
+        }
+        if guard.empty() {
+            continue; // timed out, no new frame yet
+        }
+
+        let mat = std::mem::take(&mut *guard); // leaves an empty Mat behind
+        drop(guard);
+
+        if let Err(e) = server.send(&mat) {
+            error!("preview send failed: {e}");
+        }
+    }
+}
+
+fn message_loop(queue: Arc<SafeMessageQueue>, client: WsClient) {
+    loop {
+        let guard = queue.message_queue.lock().unwrap();
+        let mut guard = queue.cond.wait_while(guard, |l| {
+            l.is_empty() && !EXIT_FLAG.load(Ordering::SeqCst)
+        }).unwrap();
+
+        let batch = std::mem::take(&mut *guard);
+        let exiting = EXIT_FLAG.load(Ordering::SeqCst);
+        drop(guard);
+
+        for msg in batch {
+            if let Err(e) = client.broadcast(&msg) {
+                error!("broadcast failed: {e:?}");
+            }
+        }
+
+        if exiting {
+            break;
+        }
+    }
+}
 
 fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> Result<(), Box<dyn std::error::Error>> {
     let model_path = "C:/Users/alzer/Documents/projects/PersonTracker/models/yolox_s.onnx";
@@ -41,7 +152,41 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
     cap.set(CAP_PROP_FRAME_WIDTH.into(), 1920.0)?;
     cap.set(CAP_PROP_FRAME_HEIGHT.into(), 1080.0)?;
 
-    highgui::named_window(&format!("Window {}", camera_index), WINDOW_AUTOSIZE)?;
+    let ws_client = WsClient::connect(WS_SERVER_ADDR, |me, msg| {
+        info!("rcv msg {me}: {msg:?}");
+    })?;
+    let mjpeg_server = MjpegServer::start(&format!("localhost:809{}", camera_index), 80)?;
+
+    // Message Queue
+    let message_queue = Arc::new(SafeMessageQueue {
+        message_queue: Mutex::new(VecDeque::new()),
+        cond: Condvar::new()
+    });
+
+    let m = message_queue.clone();
+    let msg_thread = thread::spawn(move || {
+        message_loop(m, ws_client);
+    });
+
+    let _msg_guard = MessageThreadGuard {
+        queue: message_queue.clone(),
+        handle: Some(msg_thread)
+    };
+
+    // Preview Mat
+    let safe_mat = Arc::new(SafeMat {
+        mat: Mutex::new(Mat::default()),
+        cond: Condvar::new()
+    });
+    let sm =  safe_mat.clone();
+
+    let _mat_guard = MatGuard {
+        data: safe_mat.clone(),
+        handle: Some(thread::spawn(move || {
+            preview_loop(sm, mjpeg_server);
+        }))
+    };
+
     let mut prev = Mat::default();
     let mut frame = Mat::default();
 
@@ -54,7 +199,7 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
     let now = Instant::now();
     let mut last_dur = now.elapsed();
     loop {
-        if EXIT_FLAG.load(Ordering::Relaxed) {
+        if EXIT_FLAG.load(Ordering::SeqCst) {
             break;
         }
         cap.read(&mut frame)?;
@@ -142,7 +287,7 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
             age_classifier.get_pending_async(&v)?;
         }
 
-        let (tracked, _) = tracker.update(objects)?;
+        let (tracked, removed) = tracker.update(objects)?;
 
         // draw rectangles
         for detection in tracked {
@@ -170,7 +315,7 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
                 imgproc::FONT_HERSHEY_COMPLEX_SMALL, 0.5, Scalar::new(0.0, 255.0, 0.0, 0.0), 1, imgproc::LINE_AA, false)?;
             }
 
-            let dwell = track.dwell_secs(30.0); // frame rate matches ByteTracker::default
+            let dwell = track.dwell_secs(); // frame rate matches ByteTracker::default
             let label = if dwell >= 5.0 {
                 format!("{} loiter {:.1}s", track.track_id, dwell)
             } else {
@@ -178,6 +323,50 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
             };
             imgproc::put_text(&mut prev, &label,  Point {x: rect.x as i32, y: rect.y as i32} , 
                 imgproc::FONT_HERSHEY_COMPLEX_SMALL, 0.5, Scalar::new(0.0, 255.0, 0.0, 0.0), 1, imgproc::LINE_AA, false)?;
+        }
+
+        for strack in removed {
+            let track = strack.borrow();
+            let rect = track.rect;
+
+            let mut json_vec = Vec::<Value>::new();
+            {
+                #[derive(serde::Serialize)]
+                struct BBox { x: f64, y: f64, w: f64, h: f64 }
+
+                let bbox = BBox {
+                    x: rect.x as f64 / prev.cols() as f64,
+                    y: rect.y as f64 / prev.rows() as f64,
+                    w: rect.w as f64 / prev.cols() as f64,
+                    h: rect.h as f64 / prev.rows() as f64,
+                };
+
+                let gender: Option<String> = match track.data.gender {
+                    Some(g) => Some(format!("{:?}", g.0)),
+                    None => None,
+                };
+                let age: Option<String> = match track.data.age_category {
+                    Some(a) => Some(format!("{:?}", a.0)),
+                    None => None
+                };
+                let json_obj = json!({
+                    "id": track.track_id,
+                    "gender": gender,
+                    "age": age,
+                    "duration": track.dwell_secs(),
+                    "bbox": bbox
+                });
+
+                json_vec.push(json_obj);
+            }
+
+            let json = json!({
+                "stracks": json_vec
+            });
+
+            let mut guard = message_queue.message_queue.lock().unwrap();
+            guard.push_back(json.to_string());
+            message_queue.cond.notify_one();
         }
 
         let elapsed = now.elapsed();
@@ -189,16 +378,15 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
 
         imgproc::put_text(&mut prev, &format!("{:.1} fps", ave),  Point {x: 10, y: 10} , 
                 imgproc::FONT_HERSHEY_COMPLEX_SMALL, 0.7, Scalar::new(0.0, 0.0, 255.0, 0.0), 1, imgproc::LINE_AA, false)?;
-
-        highgui::imshow(&format!("Window {}", camera_index), &prev)?;
+        
+        {
+            let mut guard = safe_mat.mat.lock().unwrap();
+            (*guard) = prev.clone();
+            safe_mat.cond.notify_one();
+        }
 
         std::mem::swap(&mut prev, &mut frame);
-        if wait_key(1)? == 27 {
-            EXIT_FLAG.store(true, Ordering::Relaxed);
-            break;
-        }
     }
-
 
     cap.release()?;
 
@@ -211,19 +399,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Engine loaded: {:?}", ov_engine);
     println!("Engine loaded: {:?}", trt_engine);
 
+    unsafe { signal(SIGINT, on_sigint); }
+    
+    let _ws_server = WsServer::start(WS_SERVER_ADDR)?;
+
     thread::scope(|s| {
         let ov_engine_ref = &ov_engine;
         let trt_engine_ref = &trt_engine;
-        let handles: Vec<_>  = (0..2)
-            .map(|i| {
-                s.spawn(move || {
-                    frame_loop(ov_engine_ref, trt_engine_ref, i).expect("Track error");
-                })
-            })
-            .collect();
 
-        for h in handles {
-            h.join().unwrap();
+        for i in 0..2 {
+            s.spawn(move || frame_loop(ov_engine_ref, trt_engine_ref, i).expect("Frame loo error"));
         }
     });
     

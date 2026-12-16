@@ -45,6 +45,20 @@ pub struct Data {
     pub age_category: Option<(AgeCategory, f32)>
 }
 
+impl Data {
+    pub fn merge_from(&mut self, other: &Self) {
+        if other.face_box.is_some() {
+            self.face_box = other.face_box.clone();
+        }
+        if other.gender.is_some() {
+            self.gender = other.gender;
+        }
+        if other.age_category.is_some() {
+            self.age_category = other.age_category;
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Object {
     pub rect: Rect<f32>,

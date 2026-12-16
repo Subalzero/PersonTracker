@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use crate::object::Data;
 use crate::tracker::{KalmanFilter, StateCov, StateMean};
 use crate::tracker::rect::Rect;
@@ -26,6 +28,9 @@ pub struct Strack {
     pub frame_id: u64,
     pub start_frame_id: u64,
     pub tracklet_length: u64,
+
+    start: Instant,
+    last: Instant
 }
 
 impl Strack {
@@ -52,7 +57,9 @@ impl Strack {
             track_id,
             frame_id,
             start_frame_id,
-            tracklet_length
+            tracklet_length,
+            start: Instant::now(),
+            last: Instant::now()
         }
     }
 
@@ -87,7 +94,8 @@ impl Strack {
         }
         self.frame_id = frame_id;
         self.tracklet_length = 0;
-        self.data = new_track.data.clone();
+        self.data.merge_from(&new_track.data);
+        self.last = Instant::now();
     }
 
     pub fn predict(&mut self) {
@@ -111,8 +119,9 @@ impl Strack {
         self.state = STrackState::Tracked;
         self.is_activated = true;
         self.frame_id = frame_id;
-        self.data = new_track.data.clone();
+        self.data.merge_from(&new_track.data);
         self.tracklet_length += 1;
+        self.last = Instant::now();
     }
 
     pub fn mark_lost(&mut self) {
@@ -126,8 +135,20 @@ impl Strack {
         self.frame_id.saturating_sub(self.start_frame_id)
     }
 
-    pub fn dwell_secs(&self, frame_rate: f32) -> f32 {
-        self.dwell_frames() as f32 / frame_rate
+    pub fn dwell_millis(&self) -> u128 {
+        self.last.duration_since(self.start).as_millis()
+    }
+
+    pub fn dwell_secs(&self) -> f64 {
+        self.last.duration_since(self.start).as_secs_f64()
+    }
+
+    pub fn start_instant(&self) -> Instant {
+        self.start.clone()
+    }
+
+    pub fn last_instant(&self) -> Instant {
+        self.last.clone()
     }
 
     pub fn mark_removed(&mut self) {
