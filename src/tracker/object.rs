@@ -1,9 +1,9 @@
 use core::fmt;
 
-use crate::tracker::rect::Rect;
+use crate::{boundedvec::BoundedVec, tracker::rect::Rect};
 
 #[non_exhaustive]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AgeCategory {
     Age0to2,
     Age4to6,
@@ -31,7 +31,7 @@ impl fmt::Debug for AgeCategory {
 }
 
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gender {
     Male,
     Female
@@ -41,8 +41,8 @@ pub enum Gender {
 #[derive(Debug, Clone, Default)]
 pub struct Data {
     pub face_box: Option<Rect<f32>>,
-    pub gender: Option<(Gender, f32)>,
-    pub age_category: Option<(AgeCategory, f32)>
+    pub genders: BoundedVec<(Gender, f32)>,
+    pub age_categories: BoundedVec<(AgeCategory, f32)>
 }
 
 impl Data {
@@ -50,12 +50,8 @@ impl Data {
         if other.face_box.is_some() {
             self.face_box = other.face_box.clone();
         }
-        if other.gender.is_some() {
-            self.gender = other.gender;
-        }
-        if other.age_category.is_some() {
-            self.age_category = other.age_category;
-        }
+        self.genders.extend_from_self(&other.genders);
+        self.age_categories.extend_from_self(&other.age_categories);
     }
 }
 

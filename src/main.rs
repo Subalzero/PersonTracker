@@ -6,22 +6,20 @@ use std::thread::{self, JoinHandle};
 use std::path::{PathBuf};
 use std::time::{Duration, Instant};
 
-use nalgebra::OPoint;
-use opencv::core::{Mat, Point, Rect, Rect_, Scalar, Size};
-use opencv::highgui::{WINDOW_AUTOSIZE, wait_key};
-use opencv::imgproc::INTER_LINEAR;
+use opencv::core::{Mat, Point, Rect, Rect_, Scalar};
 use opencv::prelude::*;
 use opencv::videoio::CAP_MSMF;
 use opencv::videoio::VideoCaptureProperties::{CAP_PROP_FRAME_HEIGHT, CAP_PROP_FRAME_WIDTH};
-use opencv::{highgui, imgproc, videoio};
+use opencv::{imgproc, videoio};
 
+use person_tracker::boundedvec::BoundedVec;
 use person_tracker::googlenet::GoogleNet;
 use person_tracker::object::Data;
 use rsinference::Engine;
-use person_tracker::{AgeCategory, BoundedVec, ByteTracker, FaceDetector, Gender, MjpegServer, Object, Pending, PersonDetector, WsClient, WsServer, hungarian_match};
+use person_tracker::{AgeCategory, ByteTracker, FaceDetector, Gender, MjpegServer, Object, Pending, PersonDetector, WsClient, WsServer, hungarian_match};
 use rsinference::EngineType::TensorRT;
-use serde_json::{Map, Value, json};
-use spdlog::{StringBuf, error, info};
+use serde_json::{Value, json};
+use spdlog::{error, info};
 
 const WS_SERVER_ADDR: &str = "127.0.0.1:9001";
 
@@ -250,7 +248,7 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
                     const GENDERS: [Gender; 2] = [Gender::Male, Gender::Female];
                     let gender = gender_classifier.get_pending_async(&pending)?;
 
-                    data.gender = Some((GENDERS[gender.0].clone(), gender.1));
+                    data.genders.push((GENDERS[gender.0].clone(), gender.1));
                 }
 
                 if let Some(pending) = pending_ages.remove(&idx) {
@@ -267,7 +265,7 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
                     ];
                     let age = age_classifier.get_pending_async(&pending)?;
 
-                    data.age_category = Some((AGE_CATEGORIES[age.0].clone(), age.1));
+                    data.age_categories.push((AGE_CATEGORIES[age.0].clone(), age.1));
                 }
             }
             
@@ -303,13 +301,13 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
                     Scalar::from((255.0, 0.0, 0.0)),2, imgproc::LINE_AA, 0)?;
             }
 
-            if let Some(gender) = &track.data.gender {
+            if let Some(gender) = &track.data.genders.mode() {
                 let g_label = format!("Gender: {:?}, {:.1}", gender.0, gender.1);
                 imgproc::put_text(&mut prev, &g_label,  Point {x: rect.x as i32 + 10, y: rect.y as i32 + 15} , 
                 imgproc::FONT_HERSHEY_COMPLEX_SMALL, 0.5, Scalar::new(0.0, 255.0, 0.0, 0.0), 1, imgproc::LINE_AA, false)?;
             }
 
-            if let Some(age) = &track.data.age_category {
+            if let Some(age) = &track.data.age_categories.mode() {
                 let a_label = format!("Age: {:?}, {:.1}", age.0, age.1);
                 imgproc::put_text(&mut prev, &a_label,  Point {x: rect.x as i32 + 10, y: rect.y as i32 + 25} , 
                 imgproc::FONT_HERSHEY_COMPLEX_SMALL, 0.5, Scalar::new(0.0, 255.0, 0.0, 0.0), 1, imgproc::LINE_AA, false)?;
@@ -341,11 +339,11 @@ fn frame_loop(ov_engine: &Engine, trt_engine: &Engine, camera_index: usize) -> R
                     h: rect.h as f64 / prev.rows() as f64,
                 };
 
-                let gender: Option<String> = match track.data.gender {
+                let gender: Option<String> = match track.data.genders.mode() {
                     Some(g) => Some(format!("{:?}", g.0)),
                     None => None,
                 };
-                let age: Option<String> = match track.data.age_category {
+                let age: Option<String> = match track.data.age_categories.mode() {
                     Some(a) => Some(format!("{:?}", a.0)),
                     None => None
                 };

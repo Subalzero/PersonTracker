@@ -1,5 +1,5 @@
 use nalgebra::*;
-use num_traits::{Num, ToPrimitive};
+use num_traits::{ToPrimitive};
 
 pub type Tlwh<T> = SMatrix<T, 1, 4>;
 pub type Xyah<T> = SMatrix<T, 1, 4>;

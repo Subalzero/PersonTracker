@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::{Instant};
 
 use crate::object::Data;
 use crate::tracker::{KalmanFilter, StateCov, StateMean};

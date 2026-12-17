@@ -4,7 +4,7 @@ use std::error::Error;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::LRUCache;
+use crate::data_struct::lrucache::LRUCache;
 use crate::tracker::{Object, Rect, iou};
 use crate::tracker::strack::{STrackState, Strack};
 
